@@ -673,6 +673,47 @@ IIIIIIIIIIII
 
          # 7. EdgeType convert validates both arguments
          @test_throws AssertionError convert(EdgeType, UInt8(5), UInt8(1))
+
+         # 8. Single-gene GTF builds a valid index (#90)
+         one_ref = RefSet("single" => gtfref["single"])
+         one_fasta = IOBuffer(">chr0\n" * String(genome) * "\n")
+         one_lib = trans_index!(FASTA.Reader(one_fasta), one_ref, kmer=kmer_size)
+         @test length(one_lib.graphs) == 1
+
+         # 9. Reads > 255 bp do not throw InexactError in seed_locate (#100)
+         long_seq_str = repeat("ACGT", 75) # 300 bp > typemax(UInt8)
+         long_qual_str = repeat("I", 300)
+         long_fq = FASTQ.Reader(IOBuffer("@long1\n$(long_seq_str)\n+\n$(long_qual_str)\n"))
+         long_rec = FASTQRecord()
+         read!(long_fq, long_rec)
+         fill!(long_rec, 33)
+         @test seed_locate(param, lib.index, long_rec) isa Tuple
+
+         # 10. ungapped_fwd_extend passed_edges guards against shrunk align.path (#79)
+         # Graph with nodes: 1 (10bp), LL edge, 2 (10bp), LL edge, 3 (10bp), LS edge -> obligate splice fail
+         sg79 = SpliceGraph{2}(
+            CoordInt[1, 11, 21, 31],
+            CoordInt[1, 11, 21, 31],
+            CoordInt[10, 10, 10, 10],
+            EdgeType[EDGETYPE_SL, EDGETYPE_LL, EDGETYPE_LL, EDGETYPE_LS, EDGETYPE_RS],
+            SGKmer{2}[SGKmer("AA"), SGKmer("AA"), SGKmer("AA"), SGKmer("AA"), SGKmer("AA")],
+            SGKmer{2}[SGKmer("AA"), SGKmer("AA"), SGKmer("AA"), SGKmer("AA"), SGKmer("AA")],
+            [BitSet([1,2,3,4])], ["tx79"], ExpectedGC[],
+            dna"AAAAAAAAAAACCCCCCCCCGGGGGGGGGGTTTTTTTTTT"
+         )
+         lib79 = GraphLib(
+            UInt64[0], ["g79"], [GeneInfo("g79", "chr0", true)], [40.0],
+            SpliceGraph[sg79], build_edges(SpliceGraph[sg79], 2),
+            FMIndex(twobit_enc(sg79.seq), 4, r=1, program=:SuffixArrays, mmap=true),
+            true, 2
+         )
+         # Read matches node 1, then mismatches nodes 2-3 (so spliced_fwd_extend pops nodes 2-3), hitting LS
+         r79_str = "@r79\nAAAAAAAAAACACGCACGCGTTTTTTTTTTGGGGGGGGGG\n+\n" * repeat("!", 40) * "\n"
+         r79_rec = FASTQRecord()
+         read!(FASTQ.Reader(IOBuffer(r79_str)), r79_rec)
+         fill!(r79_rec, 33)
+         p79 = AlignParam(10, 2, 2, 4, 0, 5, 1, 5, 1000, 0.05, 0.5, false, false, true, false, false)
+         @test ungapped_fwd_extend(p79, lib79, UInt32(1), 1, r79_rec, 1) isa SGAlignment
       end
    end
 end
