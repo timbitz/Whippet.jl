@@ -245,7 +245,7 @@ function write_sam( io::BufOut, fwd::FASTQRecord, rev::FASTQRecord,
       if i != best
          write_sam( io, fwd, fwd_vec[i], lib, mapq=mapq_val, paired=paired, fwd_mate=fwd_mate, is_pair_rc=is_pair_rc,
                                          qualoffset=qualoffset, supplemental=true )
-         write_sam( io, rev, rev_vec[i], lib, mapq=mapq_val, paired=paired, fwd_mate=fwd_mate, is_pair_rc=is_pair_rc,
+         write_sam( io, rev, rev_vec[i], lib, mapq=mapq_val, paired=paired, fwd_mate=!fwd_mate, is_pair_rc=is_pair_rc,
                                          qualoffset=qualoffset, supplemental=true )
       end
    end
@@ -296,14 +296,17 @@ function output_utr( io::BufOut, psi::Vector{Float64}, pgraph::Nullable{PsiGraph
          i += 1
          continue
       end
-      tab_write( io, string(psi[i]) )
+      # For TS (tandem start), build_utr_graph pops nodes from en down to st,
+      # so pgraph.nodes[1] is en and pgraph.nodes[end] is st.
+      idx = motif == TXST_MOTIF ? (length(psi) - i + 1) : i
+      tab_write( io, string(psi[idx]) )
       if !isnull( pgraph )
-         conf_int  = beta_posterior_ci( psi[i], total_reads, sig=3 )
+         conf_int  = beta_posterior_ci( psi[idx], total_reads, sig=3 )
          conf_int_write( io, conf_int, tab=true, width=true)
          tab_write( io, string( round(total_reads, sigdigits=3) ) )
          complex_write( io, complexity( pgraph.value ), tab=true )
          tab_write( io, string( round( shannon_index( pgraph.value ), digits=4 ) ) )
-         count_write( io, get(pgraph).nodes[i], get(pgraph).psi[i], tab=true )
+         count_write( io, get(pgraph).nodes[idx], get(pgraph).psi[idx], tab=true )
          write( io, "NA\t" )
       else
          tab_write( io, "NA\tNA\tNA\tNA\tNA\tNA\tNA\t" )

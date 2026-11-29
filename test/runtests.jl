@@ -597,5 +597,82 @@ IIIIIIIIIIII
             println(stderr,l)
          end
       end
+
+      @testset "Upstream Bug Fixes" begin
+         # 1. JointBiasMod GC lookup uses gcfore/gcback (not fore/back) and handles zero sums
+         bmod = JointBiasMod()
+         bmod.fore[5] = 10.0; bmod.back[5] = 100.0
+         bmod.gcfore[5] = 4.0; bmod.gcback[5] = 2.0
+         @test value!(bmod, 5) == 0.5
+         empty_mod = JointBiasMod()
+         primer_normalize!(empty_mod)
+         @test all(isfinite, empty_mod.fore) && all(isfinite, empty_mod.back)
+
+         # 2. Paired-end count! preserves both mate 1 and mate 2 GC bins
+         pe_mod = JointBiasMod()
+         fwd_seq = dna"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" # 70 bp, 0% GC (bin 1)
+         rev_seq = dna"GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG" # 70 bp, 100% GC (bin 21)
+         tmp = count!(pe_mod, fwd_seq, rev_seq)
+         nonzero_gc = filter(>(0), tmp.gc)
+         @test 1 in nonzero_gc
+         @test any(>=(20), nonzero_gc)
+         @test length(nonzero_gc) == 4
+
+         # 3. Short reads (< 37 nt) do not throw BoundsError in primer_count!
+         short_mod = JointBiasMod()
+         short_seq = dna"ACGTACGTACGTACGTACGT" # 20 bp < 37 nt
+         @test primer_count!(short_mod, short_seq) isa JointBiasTemp
+
+         # 4. FASTQ reads with 'N' bases sanitize cleanly for DNAAlphabet{2} (#135)
+         fq_str = "@SRR000001.1\nACGTNACGTN\n+SRR000001.1\nIIIIIIIIII\n"
+         fq_reader = FASTQ.Reader(IOBuffer(fq_str))
+         fq_rec = FASTQRecord()
+         read!(fq_reader, fq_rec)
+         fill!(fq_rec, 33)
+         @test length(fq_rec.sequence) == 10
+         @test fq_rec.sequence == dna"ACGTAACGTA"
+
+         # 5. output_utr reverses TXST_MOTIF (TS) path-to-node order from build_utr_graph
+         ts_sg = SpliceGraph{2}(
+            CoordInt[1, 11, 21],
+            CoordInt[100, 110, 120],
+            CoordInt[10, 10, 10],
+            EdgeType[EDGETYPE_SL, EDGETYPE_SL, EDGETYPE_SL, EDGETYPE_RS],
+            SGKmer{2}[], SGKmer{2}[],
+            Vector{BitSet}(), Vector{String}(), Vector{ExpectedGC}(),
+            dna"AAAAAAAAAACCCCCCCCCCGGGGGGGGGG"
+         )
+         # build_utr_graph pops TS nodes from node 3 down to 1: pgraph.nodes = [{3}, {2,3}, {1,2,3}]
+         ts_pg = PsiGraph(
+            Float64[1.0, 1.0, 1.0],
+            Float64[10.0, 20.0, 30.0],
+            Float64[0.7, 0.2, 0.1],
+            BitSet[BitSet([3]), BitSet([2, 3]), BitSet([1, 2, 3])],
+            1, 3
+         )
+         ts_buf = IOBuffer(read=true, write=true)
+         ts_bs = BufferedOutputStream(ts_buf)
+         output_utr(ts_bs, Float64[0.7, 0.2, 0.1], Nullable(ts_pg), 100.0, TXST_MOTIF, ts_sg, 1, ("G_TS", "chr1", '+'))
+         flush(ts_bs)
+         ts_lines = split(chomp(String(take!(ts_buf))), '\n')
+         @test length(ts_lines) == 3
+         # Node 1 -> 0.1 (path 1-2-3), Node 2 -> 0.2 (path 2-3), Node 3 -> 0.7 (path 3)
+         @test split(ts_lines[1], '\t')[2] == "1" && split(ts_lines[1], '\t')[6] == "0.1"
+         @test split(ts_lines[2], '\t')[2] == "2" && split(ts_lines[2], '\t')[6] == "0.2"
+         @test split(ts_lines[3], '\t')[2] == "3" && split(ts_lines[3], '\t')[6] == "0.7"
+
+         # 6. gene_em! supports > 500 isoforms in a single equivalence class
+         n_iso = 600
+         big_gq = GraphLibQuant{SGAlignSingle, DefaultCounter}(lib)
+         resize!(big_gq.tpm, n_iso); fill!(big_gq.tpm, 1e6 / n_iso)
+         resize!(big_gq.count, n_iso); fill!(big_gq.count, 1.0)
+         resize!(big_gq.length, n_iso); fill!(big_gq.length, 1000)
+         push!(big_gq.classes, IsoCompat(collect(1:n_iso), 100.0))
+         big_multi = MultiMapping{SGAlignSingle, DefaultCounter}()
+         @test gene_em!(big_gq, big_multi, maxit=5) >= 1
+
+         # 7. EdgeType convert validates both arguments
+         @test_throws AssertionError convert(EdgeType, UInt8(5), UInt8(1))
+      end
    end
 end

@@ -239,8 +239,12 @@ function gc_normalize!( mod::JointBiasMod, lib::GraphLib, quant::GraphLibQuant )
    foresum = sum(mod.gcfore)
    backsum = sum(mod.gcback)
    @inbounds for i in 1:length(mod.gcfore)
-      @fastmath mod.gcfore[i] /= foresum
-      @fastmath mod.gcback[i] /= backsum
+      if foresum > 0.0
+         @fastmath mod.gcfore[i] /= foresum
+      end
+      if backsum > 0.0
+         @fastmath mod.gcback[i] /= backsum
+      end
    end
    mod
 end
@@ -528,7 +532,11 @@ function assign_ambig!( graphq::GraphLibQuant{C,R}, lib::GraphLib, ambig::MultiM
             vals[i] = graphq.genetpm[ vp[i].fwd[1].gene ]
             total_tpm += vals[i]
          end
-         @fastmath vals /= sum(vals)
+         if total_tpm > 0.0
+            @fastmath vals ./= total_tpm
+         else
+            fill!(vals, 1.0 / length(vp))
+         end
       else # assign based on transcripts
          # since two alignments for a read can match the same transcript
          # lets sum the prop values of the MultiCompat for each alignment
@@ -542,7 +550,12 @@ function assign_ambig!( graphq::GraphLibQuant{C,R}, lib::GraphLib, ambig::MultiM
             set_equivalence_class!( ambig, graphq, lib, vp[i] )
             vals[i] = get_class_value( ambig.iset, mc )
          end
-         @fastmath vals /= sum(vals)
+         total_v = sum(vals)
+         if total_v > 0.0
+            @fastmath vals ./= total_v
+         else
+            fill!(vals, 1.0 / length(vp))
+         end
       end
 
       # now assign alignment paths proportional to their weight
@@ -729,6 +742,9 @@ function gene_em!( quant::GraphLibQuant, ambig::MultiMapping{C,R};
    @inline function maximize_and_assign!( eq::E, maximize::Bool=true ) where E <: EquivalenceClass
       eq.isdone && return
       if maximize
+         if length(eq.class) > length(prop_temp)
+            resize!(prop_temp, length(eq.class))
+         end
          eq.prop_sum = 0.0
          c = 1
          for i in eq.class
