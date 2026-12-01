@@ -78,7 +78,7 @@ function add_kmer_edge!( kmers::Vector{SGNodeSet},
          curl -= 1
       end
       try
-        curkmer = sgkmer( s )
+        curkmer = sgkmer( sub )
         ind = kmer_index(curkmer)
       catch
       end

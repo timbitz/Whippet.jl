@@ -768,7 +768,7 @@ function _process_events( io::BufOut, sg::SpliceGraph, sgquant::SpliceGraphQuant
    i = 1
    while i < length(sg.edgetype)
       motif = convert(EdgeMotif, sg.edgetype[i], sg.edgetype[i+1] )
-      next_istandem = i+1 < length(sg.edgetype) ? isobligate( convert(EdgeMotif, sg.edgetype[i+1], sg.edgetype[i+2]) ) : false
+      next_istandem = i+1 < length(sg.edgetype) ? (convert(EdgeMotif, sg.edgetype[i+1], sg.edgetype[i+2]) == TXEN_MOTIF) : false
       if motif == NONE_MOTIF
          if !next_istandem
             output_empty( io, motif, sg, i, info )

@@ -23,7 +23,7 @@ const INDEX_TO_EDGETYPE_NODE = transpose(reshape([[0x03  for _ in 1:4 ];
 
 
 function Base.convert( ::Type{EdgeType}, one::UInt8, two::UInt8 )
-   @assert( 5 <= one <= 7 && 5 <= one <= 7 )
+   @assert( 5 <= one <= 7 && 5 <= two <= 7 )
    EDGETYPE_TO_UINT8[one-3,two-3]
 end
 

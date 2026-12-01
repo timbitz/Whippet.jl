@@ -597,5 +597,166 @@ IIIIIIIIIIII
             println(stderr,l)
          end
       end
+
+      @testset "Upstream Bug Fixes" begin
+         # 1. JointBiasMod GC lookup uses gcfore/gcback (not fore/back) and handles zero sums
+         bmod = JointBiasMod()
+         bmod.fore[5] = 10.0; bmod.back[5] = 100.0
+         bmod.gcfore[5] = 4.0; bmod.gcback[5] = 2.0
+         @test value!(bmod, 5) == 0.5
+         empty_mod = JointBiasMod()
+         primer_normalize!(empty_mod)
+         @test all(isfinite, empty_mod.fore) && all(isfinite, empty_mod.back)
+
+         # 2. Paired-end count! preserves both mate 1 and mate 2 GC bins
+         pe_mod = JointBiasMod()
+         fwd_seq = dna"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" # 70 bp, 0% GC (bin 1)
+         rev_seq = dna"GGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGGG" # 70 bp, 100% GC (bin 21)
+         tmp = count!(pe_mod, fwd_seq, rev_seq)
+         nonzero_gc = filter(>(0), tmp.gc)
+         @test 1 in nonzero_gc
+         @test any(>=(20), nonzero_gc)
+         @test length(nonzero_gc) == 4
+
+         # 3. Short reads (< 37 nt) do not throw BoundsError in primer_count!
+         short_mod = JointBiasMod()
+         short_seq = dna"ACGTACGTACGTACGTACGT" # 20 bp < 37 nt
+         @test primer_count!(short_mod, short_seq) isa JointBiasTemp
+
+         # 4. FASTQ reads with 'N' bases sanitize cleanly for DNAAlphabet{2} (#135)
+         fq_str = "@SRR000001.1\nACGTNACGTN\n+SRR000001.1\nIIIIIIIIII\n"
+         fq_reader = FASTQ.Reader(IOBuffer(fq_str))
+         fq_rec = FASTQRecord()
+         read!(fq_reader, fq_rec)
+         fill!(fq_rec, 33)
+         @test length(fq_rec.sequence) == 10
+         @test fq_rec.sequence == dna"ACGTAACGTA"
+
+         # 5. output_utr reverses TXST_MOTIF (TS) path-to-node order from build_utr_graph
+         ts_sg = SpliceGraph{2}(
+            CoordInt[1, 11, 21],
+            CoordInt[100, 110, 120],
+            CoordInt[10, 10, 10],
+            EdgeType[EDGETYPE_SL, EDGETYPE_SL, EDGETYPE_SL, EDGETYPE_RS],
+            SGKmer{2}[], SGKmer{2}[],
+            Vector{BitSet}(), Vector{String}(), Vector{ExpectedGC}(),
+            dna"AAAAAAAAAACCCCCCCCCCGGGGGGGGGG"
+         )
+         # build_utr_graph pops TS nodes from node 3 down to 1: pgraph.nodes = [{3}, {2,3}, {1,2,3}]
+         ts_pg = PsiGraph(
+            Float64[1.0, 1.0, 1.0],
+            Float64[10.0, 20.0, 30.0],
+            Float64[0.7, 0.2, 0.1],
+            BitSet[BitSet([3]), BitSet([2, 3]), BitSet([1, 2, 3])],
+            1, 3
+         )
+         ts_buf = IOBuffer(read=true, write=true)
+         ts_bs = BufferedOutputStream(ts_buf)
+         output_utr(ts_bs, Float64[0.7, 0.2, 0.1], Nullable(ts_pg), 100.0, TXST_MOTIF, ts_sg, 1, ("G_TS", "chr1", '+'))
+         flush(ts_bs)
+         ts_lines = split(chomp(String(take!(ts_buf))), '\n')
+         @test length(ts_lines) == 3
+         # Node 1 -> 0.1 (path 1-2-3), Node 2 -> 0.2 (path 2-3), Node 3 -> 0.7 (path 3)
+         @test split(ts_lines[1], '\t')[2] == "1" && split(ts_lines[1], '\t')[6] == "0.1"
+         @test split(ts_lines[2], '\t')[2] == "2" && split(ts_lines[2], '\t')[6] == "0.2"
+         @test split(ts_lines[3], '\t')[2] == "3" && split(ts_lines[3], '\t')[6] == "0.7"
+
+         # 6. gene_em! supports > 500 isoforms in a single equivalence class
+         n_iso = 600
+         big_gq = GraphLibQuant{SGAlignSingle, DefaultCounter}(lib)
+         resize!(big_gq.tpm, n_iso); fill!(big_gq.tpm, 1e6 / n_iso)
+         resize!(big_gq.count, n_iso); fill!(big_gq.count, 1.0)
+         resize!(big_gq.length, n_iso); fill!(big_gq.length, 1000)
+         push!(big_gq.classes, IsoCompat(collect(1:n_iso), 100.0))
+         big_multi = MultiMapping{SGAlignSingle, DefaultCounter}()
+         @test gene_em!(big_gq, big_multi, maxit=5) >= 1
+
+         # 7. EdgeType convert validates both arguments
+         @test_throws AssertionError convert(EdgeType, UInt8(5), UInt8(1))
+
+         # 8. Single-gene GTF builds a valid index (#90)
+         one_ref = RefSet("single" => gtfref["single"])
+         one_fasta = IOBuffer(">chr0\n" * String(genome) * "\n")
+         one_lib = trans_index!(FASTA.Reader(one_fasta), one_ref, kmer=kmer_size)
+         @test length(one_lib.graphs) == 1
+
+         # 9. Reads > 255 bp do not throw InexactError in seed_locate (#100)
+         long_seq_str = repeat("ACGT", 75) # 300 bp > typemax(UInt8)
+         long_qual_str = repeat("I", 300)
+         long_fq = FASTQ.Reader(IOBuffer("@long1\n$(long_seq_str)\n+\n$(long_qual_str)\n"))
+         long_rec = FASTQRecord()
+         read!(long_fq, long_rec)
+         fill!(long_rec, 33)
+         @test seed_locate(param, lib.index, long_rec) isa Tuple
+
+         # 10. ungapped_fwd_extend passed_edges guards against shrunk align.path (#79)
+         # Graph with nodes: 1 (10bp), LL edge, 2 (10bp), LL edge, 3 (10bp), LS edge -> obligate splice fail
+         sg79 = SpliceGraph{2}(
+            CoordInt[1, 11, 21, 31],
+            CoordInt[1, 11, 21, 31],
+            CoordInt[10, 10, 10, 10],
+            EdgeType[EDGETYPE_SL, EDGETYPE_LL, EDGETYPE_LL, EDGETYPE_LS, EDGETYPE_RS],
+            SGKmer{2}[SGKmer("AA"), SGKmer("AA"), SGKmer("AA"), SGKmer("AA"), SGKmer("AA")],
+            SGKmer{2}[SGKmer("AA"), SGKmer("AA"), SGKmer("AA"), SGKmer("AA"), SGKmer("AA")],
+            [BitSet([1,2,3,4])], ["tx79"], ExpectedGC[],
+            dna"AAAAAAAAAAACCCCCCCCCGGGGGGGGGGTTTTTTTTTT"
+         )
+         lib79 = GraphLib(
+            UInt64[0], ["g79"], [GeneInfo("g79", "chr0", true)], [40.0],
+            SpliceGraph[sg79], build_edges(SpliceGraph[sg79], 2),
+            FMIndex(twobit_enc(sg79.seq), 4, r=1, program=:SuffixArrays, mmap=true),
+            true, 2
+         )
+         # Read matches node 1, then mismatches nodes 2-3 (so spliced_fwd_extend pops nodes 2-3), hitting LS
+         r79_str = "@r79\nAAAAAAAAAACACGCACGCGTTTTTTTTTTGGGGGGGGGG\n+\n" * repeat("!", 40) * "\n"
+         r79_rec = FASTQRecord()
+         read!(FASTQ.Reader(IOBuffer(r79_str)), r79_rec)
+         fill!(r79_rec, 33)
+         p79 = AlignParam(10, 2, 2, 4, 0, 5, 1, 5, 1000, 0.05, 0.5, false, false, true, false, false)
+         @test ungapped_fwd_extend(p79, lib79, UInt32(1), 1, r79_rec, 1) isa SGAlignment
+
+         # 11. output_circular emits outer back-splice donor/acceptor coordinates on both '+' and '-' strands
+         circ_pos_sg = SpliceGraph{2}(
+            CoordInt[1, 101, 201],
+            CoordInt[100, 200, 300],
+            CoordInt[100, 100, 100],
+            EdgeType[EDGETYPE_SL, EDGETYPE_SL, EDGETYPE_SL, EDGETYPE_RS],
+            SGKmer{2}[SGKmer("AA"), SGKmer("AA"), SGKmer("AA"), SGKmer("AA")],
+            SGKmer{2}[SGKmer("AA"), SGKmer("AA"), SGKmer("AA"), SGKmer("AA")],
+            [BitSet([1, 2, 3])], ["tx_cpos"], ExpectedGC[],
+            SGSequence("A"^300),
+         )
+         circ_pos_q = SpliceGraphQuant{SGAlignSingle, DefaultCounter}(circ_pos_sg)
+         circ_pos_q.circ[(NodeInt(3), NodeInt(1))] = DefaultCounter(20.0)
+         circ_pos_q.circ[(NodeInt(2), NodeInt(2))] = DefaultCounter(10.0)
+         cpos_buf = IOBuffer(read=true, write=true)
+         cpos_bs = BufferedOutputStream(cpos_buf)
+         output_circular(cpos_bs, circ_pos_sg, circ_pos_q, ("CIRC_POS", "chr1", '+'))
+         flush(cpos_bs)
+         cpos_map = Dict(split(l, '\t')[2] => split(l, '\t')[3] for l in split(chomp(String(take!(cpos_buf))), '\n'))
+         @test cpos_map["3-1"] == "chr1:399-100"
+         @test cpos_map["2-2"] == "chr1:299-200"
+
+         circ_neg_sg = SpliceGraph{2}(
+            CoordInt[1, 101, 201],
+            CoordInt[300, 200, 100],
+            CoordInt[100, 100, 100],
+            EdgeType[EDGETYPE_SL, EDGETYPE_SL, EDGETYPE_SL, EDGETYPE_RS],
+            SGKmer{2}[SGKmer("AA"), SGKmer("AA"), SGKmer("AA"), SGKmer("AA")],
+            SGKmer{2}[SGKmer("AA"), SGKmer("AA"), SGKmer("AA"), SGKmer("AA")],
+            [BitSet([1, 2, 3])], ["tx_cneg"], ExpectedGC[],
+            SGSequence("A"^300),
+         )
+         circ_neg_q = SpliceGraphQuant{SGAlignSingle, DefaultCounter}(circ_neg_sg)
+         circ_neg_q.circ[(NodeInt(3), NodeInt(1))] = DefaultCounter(20.0)
+         circ_neg_q.circ[(NodeInt(2), NodeInt(2))] = DefaultCounter(10.0)
+         cneg_buf = IOBuffer(read=true, write=true)
+         cneg_bs = BufferedOutputStream(cneg_buf)
+         output_circular(cneg_bs, circ_neg_sg, circ_neg_q, ("CIRC_NEG", "chr9", '-'))
+         flush(cneg_bs)
+         cneg_map = Dict(split(l, '\t')[2] => split(l, '\t')[3] for l in split(chomp(String(take!(cneg_buf))), '\n'))
+         @test cneg_map["3-1"] == "chr9:100-399"
+         @test cneg_map["2-2"] == "chr9:200-299"
+      end
    end
 end

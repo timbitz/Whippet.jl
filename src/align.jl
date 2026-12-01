@@ -41,8 +41,8 @@ end
 
 abstract type UngappedAlignment end
 
-const MatchesInt    = UInt8
-const MismatchInt   = UInt8
+const MatchesInt    = UInt16
+const MismatchInt   = UInt16
 const MismatchFloat = Float32
 
 mutable struct SGAlignScore
@@ -71,7 +71,7 @@ const SGAlignPath = Vector{SGAlignNode}
 @inline SGAlignNode(sgn::SGNode) = SGAlignNode(sgn.gene, sgn.node, zero(SGAlignScore))
 @inline Base.push!( v::Vector{SGAlignNode}, sgn::SGNode ) = push!( v, SGAlignNode(sgn) )
 
-const ReadLengthInt = UInt8
+const ReadLengthInt = UInt16
 
 mutable struct SGAlignment <: UngappedAlignment
    offset::UInt32
@@ -279,7 +279,7 @@ end
    sg       = lib.graphs[geneind]
    readlen  = convert(ReadLengthInt, length(read.sequence))
 
-   passed_edges  = Nullable{Vector{UInt8}}() # don't allocate array unless needed
+   passed_edges  = Nullable{Vector{UInt16}}() # don't allocate array unless needed
    mistol        = mistolerance(align)
 
    push!( align.path, SGAlignNode( geneind, nodeidx, zero(SGAlignScore) ) ) # starting node
@@ -341,7 +341,7 @@ end
                # dies if we have not had sufficient matches we then explore
                # those edges.
                if isnull(passed_edges) # now we have to malloc
-                  passed_edges = Nullable(Vector{UInt8}())
+                  passed_edges = Nullable(Vector{UInt16}())
                end
                push!(get(passed_edges), length(align.path))
                nodeidx += 0x01
@@ -382,16 +382,18 @@ end
    if !isnull(passed_edges)
          # go back.
       for c in length(get(passed_edges)):-1:1  #most recent edge first
-         cval = get(passed_edges)[c]
+         cval = Int(get(passed_edges)[c])
+         cval <= length(align.path) || continue
          if matches(align.path[cval+1:end]) >= p.kmer_size + p.mismatches
             align.isvalid = true
             break
          else
             cur_edge = align.path[cval].node + one(UInt32)
+            cur_edge <= length(sg.nodeoffset) || continue
             splice!( align.path, (cval+1):length(align.path) ) # extension into current node failed
 
-            cur_ridx = ridx - (sgidx - sg.nodeoffset[ cur_edge ])
-            (cur_ridx + p.kmer_size - 1) <= readlen || continue
+            cur_ridx = ridx - (sgidx - Int(sg.nodeoffset[ cur_edge ]))
+            (cur_ridx >= 1 && (cur_ridx + p.kmer_size - 1) <= readlen) || continue
 
             rkmer_ind  = kmer_index(read.sequence[cur_ridx:(cur_ridx+p.kmer_size-1)])
             rkmer_ind == 0 && continue
@@ -427,7 +429,7 @@ end
    sg       = lib.graphs[geneind]
    readlen  = convert(ReadLengthInt,length(read.sequence))
 
-   passed_edges  = Nullable{Vector{UInt8}}() # don't allocate array unless needed
+   passed_edges  = Nullable{Vector{UInt16}}() # don't allocate array unless needed
    mistol        = mistolerance(align)
 
    if length(align.path) <= 0 || align.path[1].gene != geneind || align.path[1].node != nodeidx
@@ -483,7 +485,7 @@ end
                 sg.edgetype[nodeidx] == EDGETYPE_RR # 'LR' || 'RR'
 
                if isnull(passed_edges) # now we have to malloc
-                  passed_edges = Nullable(Vector{UInt8}())
+                  passed_edges = Nullable(Vector{UInt16}())
                end
                push!(get(passed_edges), length(align.path)-1)
                nodeidx -= 0x01
@@ -526,16 +528,18 @@ end
    if !isnull(passed_edges)
          # go back.
       for c in length(get(passed_edges)):-1:1  #most recent edge first
-         cval = get(passed_edges)[c]
+         cval = Int(get(passed_edges)[c])
+         cval < length(align.path) || continue
          if matches(align.path[1:(end-(cval+1))]) >= p.kmer_size + p.mismatches
             align.isvalid = true
             break
          else
             cur_edge = align.path[end-cval].node
+            (1 <= cur_edge <= length(sg.nodeoffset)) || continue
             splice!( align.path, 1:(length(align.path)-(cval+1)) ) # extension into current node failed
-            cur_ridx  = ridx + (sg.nodeoffset[ cur_edge ] - sgidx)
+            cur_ridx  = ridx + (Int(sg.nodeoffset[ cur_edge ]) - sgidx)
             cur_sgidx = sg.nodeoffset[ cur_edge ]
-            (cur_ridx - p.kmer_size) > 0 || continue
+            (cur_ridx - p.kmer_size >= 1 && cur_ridx - 1 <= readlen) || continue
 
             lkmer_ind  = kmer_index(read.sequence[(cur_ridx-p.kmer_size):(cur_ridx-1)])
             lkmer_ind == 0 && continue

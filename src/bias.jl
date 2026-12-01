@@ -94,7 +94,7 @@ function add_to_back!( back::Vector{Float64}, exp::ExpectedGC, weight::Float64 )
    for i in 1:length(exp)
       back[i] += exp[i] * weight
    end
-   mod
+   back
 end
 
 primer_normalize!( mod::DefaultBiasMod )   = 1.0
@@ -145,39 +145,51 @@ function primer_normalize!( mod::JointBiasMod )
    foresum = sum(mod.fore)
    backsum = sum(mod.back)
    @inbounds for i in 1:length(mod.fore)
-      @fastmath mod.fore[i] = mod.fore[i] / foresum
-      @fastmath mod.back[i] = mod.back[i] / backsum
+      if foresum > 0.0
+         @fastmath mod.fore[i] = mod.fore[i] / foresum
+      end
+      if backsum > 0.0
+         @fastmath mod.back[i] = mod.back[i] / backsum
+      end
    end
 end
 
 function primer_count!( mod::JointBiasMod, seq::BioSequence{A} ) where A <: BioSequences.Alphabet
    # 5 prime bias
    idx = 1
-   for i in mod.foreoffset:(mod.foreoffset+mod.forenpos-1)
+   seqlen = length(seq)
+   fore_stop = min(mod.foreoffset + mod.forenpos - 1, seqlen - mod.size + 1)
+   for i in mod.foreoffset:fore_stop
       hept = kmer_index_trailing(UInt16, seq[i:(i+mod.size-1)])
       mod.fore[hept+1] += 1.0
       mod.temp.primer[idx] = hept
       idx += 1
    end
-   for i in mod.backoffset:(mod.backoffset+mod.backnpos-1)
+   back_stop = min(mod.backoffset + mod.backnpos - 1, seqlen - mod.size + 1)
+   for i in mod.backoffset:back_stop
       mod.back[kmer_index_trailing(UInt16, seq[i:(i+mod.size-1)])+1] += 1.0
    end
 
    return mod.temp
 end
 
-function gc_count!( mod::JointBiasMod, seq::BioSequence{A} ) where A <: BioSequences.Alphabet
+function gc_count!( mod::JointBiasMod, seq::BioSequence{A}, start_idx::Int=1 ) where A <: BioSequences.Alphabet
    # GC fragment bias
-   idx = 1
+   idx = start_idx
    for i in mod.gcoffset:mod.gcincrement:(length(seq)-mod.gcsize)
       gc = gc_content(seq[i:(i+mod.gcsize-1)])
       bin = Int(div( gc, mod.gcwidth )+1)
       mod.gcfore[bin] += 1.0
+      if idx > length(mod.temp.gc)
+         oldlen = length(mod.temp.gc)
+         resize!(mod.temp.gc, max(idx, oldlen * 2))
+         mod.temp.gc[(oldlen+1):end] .= zero(Int32)
+      end
       mod.temp.gc[idx] = bin
       idx += 1
    end
 
-   return mod.temp
+   return idx
 end
 
 function count!( mod::JointBiasMod, seq::BioSequence{A} ) where A <: BioSequences.Alphabet
@@ -185,7 +197,7 @@ function count!( mod::JointBiasMod, seq::BioSequence{A} ) where A <: BioSequence
    primer_count!( mod, seq )
    # GC fragment bias
    fill!(mod.temp.gc, zero(Int32))
-   gc_count!( mod, seq )
+   gc_count!( mod, seq, 1 )
 
    return mod.temp
 end
@@ -195,14 +207,14 @@ function count!( mod::JointBiasMod, fwd::BioSequence{A}, rev::BioSequence{A} ) w
    primer_count!( mod, fwd )
    # GC fragment bias
    fill!(mod.temp.gc, zero(Int32))
-   gc_count!( mod, fwd )
-   gc_count!( mod, rev )
+   idx = gc_count!( mod, fwd, 1 )
+   gc_count!( mod, rev, idx )
 
    return mod.temp
 end
 
-@fastmath value!( mod::JointBiasMod, hept::UInt16 ) = mod.back[hept+1] / mod.fore[hept+1]
-@fastmath value!( mod::JointBiasMod, bin::Int ) = mod.fore[bin] > 0.0 ? mod.back[bin] / mod.fore[bin] : 1.0
+@fastmath value!( mod::JointBiasMod, hept::UInt16 ) = mod.fore[hept+1] > 0.0 ? mod.back[hept+1] / mod.fore[hept+1] : 1.0
+@fastmath value!( mod::JointBiasMod, bin::Int ) = mod.gcfore[bin] > 0.0 ? mod.gcback[bin] / mod.gcfore[bin] : 1.0
 
 
 mutable struct JointBiasCounter <: ReadCounter
