@@ -714,6 +714,49 @@ IIIIIIIIIIII
          fill!(r79_rec, 33)
          p79 = AlignParam(10, 2, 2, 4, 0, 5, 1, 5, 1000, 0.05, 0.5, false, false, true, false, false)
          @test ungapped_fwd_extend(p79, lib79, UInt32(1), 1, r79_rec, 1) isa SGAlignment
+
+         # 11. output_circular emits outer back-splice donor/acceptor coordinates on both '+' and '-' strands
+         circ_pos_sg = SpliceGraph{2}(
+            CoordInt[1, 101, 201],
+            CoordInt[100, 200, 300],
+            CoordInt[100, 100, 100],
+            EdgeType[EDGETYPE_SL, EDGETYPE_SL, EDGETYPE_SL, EDGETYPE_RS],
+            SGKmer{2}[SGKmer("AA"), SGKmer("AA"), SGKmer("AA"), SGKmer("AA")],
+            SGKmer{2}[SGKmer("AA"), SGKmer("AA"), SGKmer("AA"), SGKmer("AA")],
+            [BitSet([1, 2, 3])], ["tx_cpos"], ExpectedGC[],
+            SGSequence("A"^300),
+         )
+         circ_pos_q = SpliceGraphQuant{SGAlignSingle, DefaultCounter}(circ_pos_sg)
+         circ_pos_q.circ[(NodeInt(3), NodeInt(1))] = DefaultCounter(20.0)
+         circ_pos_q.circ[(NodeInt(2), NodeInt(2))] = DefaultCounter(10.0)
+         cpos_buf = IOBuffer(read=true, write=true)
+         cpos_bs = BufferedOutputStream(cpos_buf)
+         output_circular(cpos_bs, circ_pos_sg, circ_pos_q, ("CIRC_POS", "chr1", '+'))
+         flush(cpos_bs)
+         cpos_map = Dict(split(l, '\t')[2] => split(l, '\t')[3] for l in split(chomp(String(take!(cpos_buf))), '\n'))
+         @test cpos_map["3-1"] == "chr1:399-100"
+         @test cpos_map["2-2"] == "chr1:299-200"
+
+         circ_neg_sg = SpliceGraph{2}(
+            CoordInt[1, 101, 201],
+            CoordInt[300, 200, 100],
+            CoordInt[100, 100, 100],
+            EdgeType[EDGETYPE_SL, EDGETYPE_SL, EDGETYPE_SL, EDGETYPE_RS],
+            SGKmer{2}[SGKmer("AA"), SGKmer("AA"), SGKmer("AA"), SGKmer("AA")],
+            SGKmer{2}[SGKmer("AA"), SGKmer("AA"), SGKmer("AA"), SGKmer("AA")],
+            [BitSet([1, 2, 3])], ["tx_cneg"], ExpectedGC[],
+            SGSequence("A"^300),
+         )
+         circ_neg_q = SpliceGraphQuant{SGAlignSingle, DefaultCounter}(circ_neg_sg)
+         circ_neg_q.circ[(NodeInt(3), NodeInt(1))] = DefaultCounter(20.0)
+         circ_neg_q.circ[(NodeInt(2), NodeInt(2))] = DefaultCounter(10.0)
+         cneg_buf = IOBuffer(read=true, write=true)
+         cneg_bs = BufferedOutputStream(cneg_buf)
+         output_circular(cneg_bs, circ_neg_sg, circ_neg_q, ("CIRC_NEG", "chr9", '-'))
+         flush(cneg_bs)
+         cneg_map = Dict(split(l, '\t')[2] => split(l, '\t')[3] for l in split(chomp(String(take!(cneg_buf))), '\n'))
+         @test cneg_map["3-1"] == "chr9:100-399"
+         @test cneg_map["2-2"] == "chr9:200-299"
       end
    end
 end
